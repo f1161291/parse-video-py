@@ -4,4 +4,4 @@ services:
     container_name: parse-video-py
     restart: always
     ports:
-      - "8000:8000"
+      - "8123:8000"
