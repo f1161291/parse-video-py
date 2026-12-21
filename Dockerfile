@@ -13,6 +13,11 @@ COPY src/ src/
 # 使用 uv 安装依赖（包含所有可选依赖）
 RUN uv pip install --system ".[all]"
 
+# 安装 ffmpeg 用于 /audio/extract 通用音轨提取
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ffmpeg \
+    && rm -rf /var/lib/apt/lists/*
+
 # 以非 root 用户运行
 RUN useradd --create-home --uid 1001 appuser
 USER appuser

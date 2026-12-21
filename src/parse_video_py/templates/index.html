@@ -2940,19 +2940,24 @@ function setValue() {
             result.appendChild(player);
         }
 
+        const dlTitle = typeof data.title === 'string' && data.title.trim() ? data.title.trim() : 'video';
         appendDownloadLink(result, '下载封面', data.cover_url, { download: 'video' });
 
-        // 如果video_url不为空, 则显示下载视频按钮
+        // 如果video_url不为空, 则显示下载视频与通用音频提取按钮
         if (data.video_url) {
-            const dlTitle = typeof data.title === 'string' && data.title.trim() ? data.title.trim() : 'video';
             // safeMediaURL 只接受 http(s) 绝对地址，必须拼接 origin，否则相对路径被拒、按钮不渲染
             const dlUrl = window.location.origin + '/download?u=' + encodeURIComponent(data.video_url) + '&name=' + encodeURIComponent(dlTitle);
             appendDownloadLink(result, '下载视频', dlUrl, { download: dlTitle });
+
+            const audioUrl = window.location.origin + '/audio/extract?u=' + encodeURIComponent(data.video_url) + '&name=' + encodeURIComponent(dlTitle) + '&fmt=mp3';
+            appendDownloadLink(result, '提取音频 MP3', audioUrl, { download: dlTitle + '.mp3' });
         }
 
-        // 如果music_url不为空, 则显示下载音频按钮
+        // 平台原生独立音轨直链：走同源 /download，正确命名并规避跨域限制
         if (data.music_url) {
-            appendDownloadLink(result, '下载音频', data.music_url, { download: 'audio' });
+            const musicExt = /\.m4a(\?|$)/i.test(data.music_url) ? 'm4a' : 'mp3';
+            const musicDlUrl = window.location.origin + '/download?u=' + encodeURIComponent(data.music_url) + '&name=' + encodeURIComponent(dlTitle) + '&ext=' + musicExt;
+            appendDownloadLink(result, '下载音频', musicDlUrl, { download: dlTitle + '.' + musicExt });
         }
 
         // 如果 data.images 是数组， 并且长度大于0, 则img展示图片

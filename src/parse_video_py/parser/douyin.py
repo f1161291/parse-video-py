@@ -125,7 +125,9 @@ class DouYin(BaseParser):
                             ImgInfo(url=image_url, live_photo_url=live_photo_url)
                         )
 
-        # 获取视频和音频播放地址
+        # 获取视频播放地址与原生音乐直链
+        # 抖音 aweme_detail.music.play_url.url_list 才是独立音轨地址；
+        # 旧实现误取 video.play_addr.uri（不是音频地址）且对普通视频置空。
         video_url = ""
         music_url = ""
         if "video" in data and "play_addr" in data["video"]:
@@ -133,14 +135,17 @@ class DouYin(BaseParser):
                 video_url = data["video"]["play_addr"]["url_list"][0].replace(
                     "playwm", "play"
                 )
-            music_url = data["video"]["play_addr"].get("uri", "")
+
+        music = data.get("music") or data.get("music_info") or {}
+        play_url = music.get("play_url") or {}
+        for url in play_url.get("url_list") or []:
+            if isinstance(url, str) and url.startswith(("http://", "https://")):
+                music_url = url
+                break
 
         # 如果图集地址不为空时，因为没有视频，上面抖音返回的视频地址无法访问，置空处理
         if len(images) > 0:
             video_url = ""
-        else:
-            # 图集时, video.play_addr.uri 是音频地址; 视频时不是
-            music_url = ""
 
         # 获取重定向后的mp4视频地址
         # 图集时，视频地址为空，不处理

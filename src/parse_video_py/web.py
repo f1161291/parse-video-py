@@ -6,11 +6,12 @@ from pathlib import Path
 
 import httpx
 from fastapi import FastAPI, Request
-from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.templating import Jinja2Templates
 from fastapi_mcp import FastApiMCP
+from starlette.background import BackgroundTask
 
-from parse_video_py import VideoSource, parse_video_id, parse_video_share_url
+from parse_video_py import VideoSource, audio, parse_video_id, parse_video_share_url
 from parse_video_py.outbound import ResponseTooLargeError
 from parse_video_py.parser import UnsupportedShareUrlError
 from parse_video_py.utils import extract_url
@@ -98,6 +99,14 @@ def parse_error_message(err: Exception) -> str:
     return "解析失败，请确认链接或视频 ID 后重试"
 
 
+def _download_token_ok(token: str) -> bool:
+    """下载/音频导出的可选共享 token 校验，未配置时开放。"""
+    expected = os.getenv("PARSE_VIDEO_DOWNLOAD_TOKEN", "")
+    if not expected:
+        return True
+    return secrets.compare_digest(token, expected)
+
+
 app = FastAPI()
 
 # 全局 Basic Auth：覆盖业务路由与 MCP 挂载点
@@ -166,15 +175,20 @@ async def video_id_parse(source: VideoSource, video_id: str):
 # 浏览器/小程序从本站域名下载视频流，并通过 Content-Disposition 用标题命名。
 # ---------------------------------------------------------------------------
 @app.get("/download")
-async def download_with_title(u: str = "", name: str = "", token: str = ""):
+async def download_with_title(
+    u: str = "",
+    name: str = "",
+    token: str = "",
+    ext: str = "",
+    source: str = "",
+):
     import urllib.parse
 
     from fastapi.responses import StreamingResponse
 
     # 可选鉴权：配置 PARSE_VIDEO_DOWNLOAD_TOKEN 后必须带匹配的 token，
     # 防止本接口被当作公开的中转代理滥用。未配置时保持开放（个人使用）。
-    expected = os.getenv("PARSE_VIDEO_DOWNLOAD_TOKEN", "")
-    if expected and not secrets.compare_digest(token, expected):
+    if not _download_token_ok(token):
         return JSONResponse({"code": 401, "msg": "unauthorized"}, status_code=401)
 
     if not u:
@@ -186,12 +200,17 @@ async def download_with_title(u: str = "", name: str = "", token: str = ""):
     if parsed.scheme not in ("http", "https") or not parsed.hostname:
         return JSONResponse({"code": 400, "msg": "invalid url"}, status_code=400)
 
+    # 显式 ext 优先；否则按直链后缀推断，原生音频直链自动输出音频类型
+    ext = ext.lower().lstrip(".")
+    if not ext:
+        suffix = Path(urllib.parse.urlsplit(u).path).suffix.lower().lstrip(".")
+        ext = suffix if suffix in audio.MEDIA_TYPES else "mp4"
+    if ext not in audio.MEDIA_TYPES:
+        return JSONResponse({"code": 400, "msg": "unsupported ext"}, status_code=400)
+
     # 清洗标题作为文件名，去掉路径分隔符等非法字符
-    safe = "".join(c for c in name if c not in '\\/:*?"<>|\r\n').strip() or "video"
-    disp = (
-        'attachment; filename="video.mp4"; filename*=UTF-8\'\''
-        + urllib.parse.quote(safe + ".mp4")
-    )
+    safe = audio.safe_filename(name, "video")
+    disp = audio.content_disposition(safe + "." + ext)
 
     async def stream():
         async with httpx.AsyncClient(follow_redirects=True, timeout=180) as client:
@@ -200,14 +219,60 @@ async def download_with_title(u: str = "", name: str = "", token: str = ""):
                 u,
                 headers={
                     "User-Agent": "Mozilla/5.0",
-                    "Referer": "https://www.douyin.com/",
+                    "Referer": audio.referer_for(source or None),
                 },
             ) as resp:
                 async for chunk in resp.aiter_bytes():
                     yield chunk
 
     return StreamingResponse(
-        stream(), media_type="video/mp4", headers={"Content-Disposition": disp}
+        stream(),
+        media_type=audio.media_type_for(ext),
+        headers={"Content-Disposition": disp},
+    )
+
+
+# ---------------------------------------------------------------------------
+# 通用音频提取：解析出的视频直链 -> 下载 -> ffmpeg 抽取独立音轨 -> mp3/m4a
+# 与 /download 共用可选 PARSE_VIDEO_DOWNLOAD_TOKEN，避免被当作公开转码代理
+# ---------------------------------------------------------------------------
+@app.get("/audio/extract")
+async def extract_audio(
+    u: str = "",
+    name: str = "",
+    fmt: str = "mp3",
+    token: str = "",
+    source: str = "",
+):
+    if not _download_token_ok(token):
+        return JSONResponse({"code": 401, "msg": "unauthorized"}, status_code=401)
+
+    try:
+        prepared = await audio.prepare_audio(
+            u=u,
+            name=name,
+            fmt=fmt,
+            source=source or None,
+        )
+    except audio.AudioError as err:
+        return JSONResponse(
+            {"code": err.status_code, "msg": err.message},
+            status_code=err.status_code,
+        )
+    except Exception:
+        return JSONResponse(
+            {"code": 502, "msg": "音频提取失败"},
+            status_code=502,
+        )
+
+    return FileResponse(
+        prepared.path,
+        media_type=prepared.media_type,
+        headers={
+            "Content-Disposition": prepared.content_disposition(),
+            "Cache-Control": "no-store",
+        },
+        background=BackgroundTask(prepared.cleanup),
     )
 
 
